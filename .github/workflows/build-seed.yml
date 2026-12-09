@@ -1,0 +1,102 @@
+name: Build signed deor seeds
+
+on:
+  push:
+    paths:
+      - 'payload/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # deor builder + trusted verifier, pinned to an exact commit.
+  DEOR_REF: 107481e957a917c948c6a43cc1fed8ff81296b05   # fitzyracing1/deor @ main, 2026-12-08
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check signing secret is configured
+        env:
+          DEOR_SIGNING_KEY: ${{ secrets.DEOR_SIGNING_KEY }}
+        run: |
+          set +x
+          if [ -z "${DEOR_SIGNING_KEY:-}" ]; then
+            echo "::error title=Missing secret DEOR_SIGNING_KEY::The repository secret DEOR_SIGNING_KEY is not set. Create a key locally with 'python3 -m deor keygen ~/.deor/keys/signing.pem', then add it with: gh secret set DEOR_SIGNING_KEY < ~/.deor/keys/signing.pem  (or Settings > Secrets and variables > Actions > New repository secret, pasting the full PEM including the BEGIN/END lines). Never commit the key."
+            exit 1
+          fi
+          echo "DEOR_SIGNING_KEY is set."
+
+      - name: Check out this template
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out deor (pinned commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fitzyracing1/deor
+          ref: ${{ env.DEOR_REF }}
+          path: _deor
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install cryptography (builder + trusted verifier only)
+        run: python3 -m pip install --disable-pip-version-check cryptography
+
+      - name: Write signing key to a private temp file
+        env:
+          DEOR_SIGNING_KEY: ${{ secrets.DEOR_SIGNING_KEY }}
+        run: |
+          set +x
+          KEY_FILE="$RUNNER_TEMP/deor-signing-key.pem"
+          echo "KEY_FILE=$KEY_FILE" >> "$GITHUB_ENV"
+          ( umask 077; : > "$KEY_FILE" )
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$DEOR_SIGNING_KEY" > "$KEY_FILE"
+          echo "key file written (mode $(stat -c '%a' "$KEY_FILE"))"
+
+      - name: Build and verify seeds (trusted verifier)
+        env:
+          DEOR_HOME: ${{ github.workspace }}/_deor
+          DEOR_SIGNER_FP: ${{ vars.DEOR_SIGNER_FP }}
+        run: |
+          set +x
+          if [ -n "${DEOR_SIGNER_FP:-}" ]; then
+            echo "DEOR_SIGNER_FP is set; seeds must be signed by $DEOR_SIGNER_FP"
+          else
+            echo "DEOR_SIGNER_FP is not set; signatures are checked but the signer is not pinned."
+          fi
+          bash scripts/build.sh "$KEY_FILE" payload dist
+
+      - name: Confirm seeds contain no network code
+        run: |
+          if grep -nE '^\s*(import|from)\s+(socket|urllib|http|ssl|ftplib|smtplib|requests|asyncio)\b' dist/*.seed.py; then
+            echo "::error::network-related import found in a seed"
+            exit 1
+          fi
+          echo "no network imports in seeds"
+
+      - name: Upload seeds and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deor-seeds
+          path: |
+            dist/*.seed.py
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Delete signing key
+        if: always()
+        run: |
+          if [ -n "${KEY_FILE:-}" ] && [ -e "$KEY_FILE" ]; then
+            rm -f -- "$KEY_FILE"
+            echo "key file deleted"
+          else
+            echo "no key file to delete"
+          fi
