@@ -1,0 +1,4 @@
+Hello from the deor seed template.
+
+Replace this file with your own, or add more files to payload/.
+Each regular file in payload/ is packed into its own signed seed: <name>.seed.py

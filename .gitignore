@@ -1,0 +1,23 @@
+# Keys: never commit private keys
+*.pem
+*.key
+*.p12
+*.pfx
+*.pkcs8
+id_ed25519*
+id_rsa*
+*.priv
+keys/
+.deor/
+
+# Build output
+dist/
+build/
+out/
+*.seed.py
+SHA256SUMS.txt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
